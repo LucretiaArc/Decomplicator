@@ -187,7 +187,8 @@ class Project:
                 "Download archive",
                 cache_path,
                 dep.url,
-                dep.hash
+                dep.hash,
+                True
             ))
 
             dep_task.add_task(task_impl.FileExtractionTask(

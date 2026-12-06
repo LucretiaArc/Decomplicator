@@ -93,7 +93,8 @@ class DownloadAndValidateTask(Task):
                  name: str,
                  destination: pathlib.Path,
                  url: str,
-                 expected_hash: str):
+                 expected_hash: str,
+                 allow_fallback: bool):
         """
         Downloads a project dependency archive, and validates that the file is not corrupt.
         :param parent: Parent ``QObject``, see ``QThread``.
@@ -102,57 +103,82 @@ class DownloadAndValidateTask(Task):
         :param url: URL of the archive to download.
         :param expected_hash: Expected SHA-256 hash of the downloaded archive. If the archive's hash doesn't match this
             value, the downloaded file will be deleted.
+        :param allow_fallback: Attempt to download the file from a fallback repository if the download from `url` fails.
         """
         super().__init__(parent, name)
         self.download_url = url
         self.download_destination = destination
         self.expected_hash = expected_hash
+        self.allow_fallback = allow_fallback
 
     def run_impl(self):
         self.download_destination.parent.mkdir(parents=True, exist_ok=True)
         if not self.download_destination.exists():
-            log.info(f"Downloading {self.download_url} -> {self.download_destination}")
-            try:
-                response = requests.get(self.download_url, stream=True, timeout=31)
-                file_size = int(response.headers.get("content-length", 0))
-                progress = 0
-                chunk_size = 256 * 1024
-
-                with self.download_destination.open("wb") as fp:
-                    for chunk in response.iter_content(chunk_size):
-                        fp.write(chunk)
-                        progress += len(chunk)
-
-                        if self.is_cancelled():
-                            raise TaskCancelledException()
-
-                        if file_size <= 0:
-                            self.report_progress(None)
-                        else:
-                            self.report_progress(progress / file_size)
-
-                response.raise_for_status()
-            except TaskCancelledException as e:
-                self.download_destination.unlink(missing_ok=True)
-                raise e
-            except requests.ConnectionError as e:
-                log.exception(e)
-                self.download_destination.unlink(missing_ok=True)
-                raise TaskFailureException(f"Download failed. A connection error occurred.")
-            except requests.Timeout:
-                self.download_destination.unlink(missing_ok=True)
-                raise TaskFailureException(f"Download failed. Request timed out.")
-            except requests.RequestException as e:
-                log.exception(e)
-                self.download_destination.unlink(missing_ok=True)
-                raise TaskFailureException(f"Download failed. See the log file for more information.")
-            except Exception as e:
-                self.download_destination.unlink(missing_ok=True)
-                raise e
             file_source = "downloaded"
+            url_list = [self.download_url]
+            if self.allow_fallback:
+                url_list.append(f"https://data.lucretia.sh/{self.expected_hash.lower()}")
+
+            while url_list:
+                download_url = url_list.pop(0)
+                log.info(f"Downloading {download_url} -> {self.download_destination}")
+                try:
+                    response = requests.get(download_url, stream=True, timeout=31)
+                    file_size = int(response.headers.get("content-length", 0))
+                    progress = 0
+                    chunk_size = 256 * 1024
+
+                    with self.download_destination.open("wb") as fp:
+                        for chunk in response.iter_content(chunk_size):
+                            fp.write(chunk)
+                            progress += len(chunk)
+
+                            if self.is_cancelled():
+                                raise TaskCancelledException()
+
+                            if file_size <= 0:
+                                self.report_progress(None)
+                            else:
+                                self.report_progress(progress / file_size)
+
+                    response.raise_for_status()
+                except TaskCancelledException as e:
+                    self.download_destination.unlink(missing_ok=True)
+                    raise e
+                except requests.ConnectionError as e:
+                    log.exception(e)
+                    self.download_destination.unlink(missing_ok=True)
+                    if url_list:
+                        continue
+                    else:
+                        raise TaskFailureException("Download failed. A connection error occurred.")
+                except requests.Timeout:
+                    self.download_destination.unlink(missing_ok=True)
+                    error_text = "Download failed. Request timed out."
+                    if url_list:
+                        log.error(error_text)
+                        continue
+                    else:
+                        raise TaskFailureException(error_text)
+                except requests.RequestException as e:
+                    log.exception(e)
+                    self.download_destination.unlink(missing_ok=True)
+                    if url_list:
+                        continue
+                    else:
+                        raise TaskFailureException("Download failed. See the log file for more information.")
+                except Exception as e:
+                    self.download_destination.unlink(missing_ok=True)
+                    if url_list:
+                        log.exception(e)
+                        continue
+                    else:
+                        raise e
+
+                break
         else:
-            log.info(f"Found cached download for {self.download_url}")
             file_source = "cached"
+            log.info(f"Found cached download for {self.download_url}")
 
         self.report_progress(None)
 
