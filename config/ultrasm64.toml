@@ -24,7 +24,7 @@ success_splash = """
 
 [repo]
 url = "https://github.com/CrashOveride95/ultrasm64.git"
-commit = "dc49adf46a24add9e3232f49eea9f29b89292202"
+commit = "06240ee6285640a5bc66d8514d995f0274d6ec9e"
 env_path = "env"
 
 [baserom]
